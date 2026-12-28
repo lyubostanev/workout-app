@@ -1,5 +1,5 @@
-const CACHE = 'gymcoach-v36';
-const ASSETS = ['./', './index.html', './app.js', './exercises.json', './manifest.webmanifest',
+const CACHE = 'gymcoach-v37';
+const ASSETS = ['./', './index.html', './app.js', './form-cam.js', './coach.js', './exercises.json', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-192-maskable.png', './icons/icon-512-maskable.png',
   './audio/silence.wav', ...[420, 500, 700, 880, 1000, 1200, 1320].map(f => `./audio/beep${f}.wav`)];
 // Precache the app shell plus every exercise image listed in exercises.json (~2.7 MB) for offline gym use.
@@ -23,8 +23,15 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  // Cross-origin requests (YouTube demo videos etc.) are never cached or intercepted.
-  if (url.origin !== self.location.origin) return;
+  // Pose model + WASM stay on-device after the first camera use. Other cross-origin requests (YouTube etc.) are left alone.
+  if (url.origin !== self.location.origin) {
+    if (url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'storage.googleapis.com') {
+      e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(r => {
+        const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r;
+      }).catch(() => caches.match(e.request))));
+    }
+    return;
+  }
   // Images never change for a given name: cache-first.
   if (url.pathname.includes('/img/')) {
     e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(r => {

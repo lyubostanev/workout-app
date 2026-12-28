@@ -170,7 +170,9 @@ function setPrefill(st) {
   const e = st.ex, k = setKey(st); if (P.sets[k]) return P.sets[k];
   const same = Object.values(P.sets).filter(x => x.id === e.id).sort((a, b) => a.t - b.t).pop();
   const prev = same || lastSet(e.id, P.started);
-  if (prev) return { w: prev.w || null, r: prev.r || null };
+  const camR = P.camReps && P.camReps[k];
+  if (prev) return { w: prev.w || null, r: camR || prev.r || null };
+  if (camR) { const sg0 = suggest(e.id); return { w: (sg0 && sg0.weight) || (e.kb ? snapKB(e, e.kb.start) : null), r: camR }; }
   const sg = suggest(e.id);
   return { w: (sg && sg.weight) || (e.kb ? snapKB(e, e.kb.start) : null), r: e.targetReps || (sg && sg.reps) || (e.reps ? e.reps[0] : null) };
 }
@@ -962,7 +964,7 @@ document.addEventListener('pointerdown', () => {
 }, true);
 
 /* ---------- player ---------- */
-const P = { sets: {}, steps: [], i: 0, end: 0, left: 0, paused: false, timer: null, started: 0, lastBeep: -1, wake: null, halfSaid: false, cueOff: {}, cueSaid: 0, tk: '' };
+const P = { sets: {}, steps: [], i: 0, end: 0, left: 0, paused: false, timer: null, started: 0, lastBeep: -1, wake: null, halfSaid: false, cueOff: {}, cueSaid: 0, tk: '', camReps: {} };
 /* Form cues rotate across sessions: each session starts one cue further along per exercise
    (last offset kept in localStorage gc_cueidx), and each round within a session shows the next pair. */
 function assignCueOffsets(steps) {
@@ -981,7 +983,7 @@ async function startWorkout() {
   SPQ.gestureUntil = Date.now() + 1500;
   unlockAudio(); // must run synchronously in the tap, before any await (iOS). Does not speak.
   warmAudio();
-  P.steps = buildSteps(today); P.i = 0; P.started = Date.now(); P.sets = {}; P.paused = false; P.cueOff = assignCueOffsets(P.steps);
+  P.steps = buildSteps(today); P.i = 0; P.started = Date.now(); P.sets = {}; P.camReps = {}; P.paused = false; P.cueOff = assignCueOffsets(P.steps);
   P.ovh = ovhPerSet(); P.est = estSec(today, P.ovh); P.tl = []; P.prevI = null; P.stepT0 = 0; P.maxI = 0; P.pausedMs = 0; P.pauseT = 0; P.timingSaved = false;
   $('#player').classList.remove('hidden');
   enterStep(); // first announcement is inside this tap, before the wake video can take the audio session
@@ -1013,11 +1015,13 @@ function prevWork(i = P.i) {
 function setLogHTML(pw, opt = {}) {
   const id = opt.id || 'setlog';
   const v = P.sets[setKey(pw)] || setPrefill(pw), e = pw.ex, bw = isBW(e);
+  const camR = P.camReps && P.camReps[setKey(pw)];
   const note = opt.prev ? ((P.steps[P.i] && P.steps[P.i].type === 'work') ? 'This exercise keeps going · Save stays here' : 'Rest keeps running · Save stays on this screen') : slmText(pw);
   return `<div class="setlog" id="${id}"><div class="slh"><b>${opt.head || `Log set ${pw.round}/${pw.rounds}`}</b> · ${esc(e.name)}</div>
     <div class="stps"><div class="stp"><button type="button" data-d="w-1" aria-label="less weight">−</button><div class="v"><b>${v.w ? (e.kb && e.kb.mode === 'double' ? '2×' : '') + v.w : bw ? 'BW' : '—'}</b><small>${bw ? (v.w ? '+lb' : 'bodyweight') : 'lb'}</small></div><button type="button" data-d="w1" aria-label="more weight">+</button></div>
     <div class="stp"><button type="button" data-d="r-1" aria-label="fewer reps">−</button><div class="v"><b>${v.r || '—'}</b><small>reps</small></div><button type="button" data-d="r1" aria-label="more reps">+</button></div></div>
     <button type="button" class="savebtn" data-save="1">${opt.save || '✓ Save'}</button>
+    ${camR ? `<button type="button" class="cambtn" data-camr="1">Use ${camR} camera reps</button>` : ''}
     <div class="mut slm">${note}</div></div>`;
 }
 function prevLogBlock(st) {
@@ -1043,6 +1047,10 @@ function wireSetLog(pw, opt = {}) {
     box.outerHTML = setLogHTML(pw, opt); wireSetLog(pw, opt);
   });
   const sv = box.querySelector('[data-save]'); if (sv) sv.onclick = () => opt.prev ? savePrevious(pw) : saveAndNext(pw);
+  const camBtn = box.querySelector('[data-camr]'); if (camBtn) camBtn.onclick = () => {
+    const cur = P.sets[setKey(pw)] || setPrefill(pw); const n = P.camReps[setKey(pw)];
+    recordSet(pw, cur.w, n, false); box.outerHTML = setLogHTML(pw, opt); wireSetLog(pw, opt);
+  };
 }
 // v18 Save: store the set and collapse the log form. The rest/switch timer keeps running to its end (only ⏭ Skip cuts it
 // short). If the timer was held for logging during a 10 s switch, it resumes from where it was.
@@ -1085,13 +1093,14 @@ function enterStep() {
   stampStep();
   const s = P.steps[P.i]; if (!s) return finish(); if ($('#pv')) closePreview(true);
   speechNewStep();
+  if (window.FormCam && FormCam.isOpen()) FormCam.close();
   P.end = Date.now() + s.dur * 1000; P.left = s.dur; P.lastBeep = -1; P.halfSaid = false; P.sideSaid = false; P.cueSaid = 0; P.tk = '';
   P.setupSaid = !(s.setup && s.restPart); // a combined rest+setup step announces "Set up" when the prep window starts
   P.logPrev = false;
   // Speak first, then beep. The beep waits in SPQ.heldBeep until the words finish,
   // and the name is not delayed onto a timer (that left the Start tap and iOS dropped it).
   if (s.type === 'work') { say(perSide(s.ex) ? s.ex.name + '. Both sides.' : s.ex.name); beep(1200, 350); }
-  else if (s.type === 'rest') { const pw = logStepFor(P.i); if (pw && !P.sets[setKey(pw)] && P.skipped !== P.i - 1) { const v = setPrefill(pw); recordSet(pw, v.w, v.r, true); } say(s.transition ? (s.next ? 'Next, ' + s.next.ex.name : '') : s.sw ? 'Switch. ' + (s.next ? s.next.ex.name : '') : s.setup ? (s.restPart ? 'Rest.' + (s.next ? ' Next group, ' + s.next.ex.name : '') : 'Set up. ' + (s.next ? 'Next, ' + s.next.ex.name : '')) : 'Rest.' + (s.next ? ' Next, ' + s.next.ex.name : '')); beep(500, 250); }
+  else if (s.type === 'rest') { const pw = logStepFor(P.i); if (pw && !P.sets[setKey(pw)] && P.skipped !== P.i - 1) { const v = setPrefill(pw); const camR = P.camReps && P.camReps[setKey(pw)]; recordSet(pw, v.w, camR || v.r, true); } say(s.transition ? (s.next ? 'Next, ' + s.next.ex.name : '') : s.sw ? 'Switch. ' + (s.next ? s.next.ex.name : '') : s.setup ? (s.restPart ? 'Rest.' + (s.next ? ' Next group, ' + s.next.ex.name : '') : 'Set up. ' + (s.next ? 'Next, ' + s.next.ex.name : '')) : 'Rest.' + (s.next ? ' Next, ' + s.next.ex.name : '')); beep(500, 250); }
   else if (s.type === 'prep') say('Get ready. First up, ' + s.ex.name);
   render();
 }
@@ -1113,6 +1122,7 @@ function tick() {
   if (s.type === 'rest' && !s.transition && s.dur >= 20 && !P.halfSaid && left <= 10 && left > 9) { P.halfSaid = true; say('10 seconds', { prio: 'low' }); beep(700, 120); }
   if (left <= 0) { P.i++; enterStep(); return; }
   renderTime();
+  if (window.FormCam && FormCam.isOpen()) FormCam.tick(fmt(P.left));
 }
 function togglePause() {
   if (P.paused) { P.end = Date.now() + P.left * 1000; P.paused = false; if (P.pauseT) P.pausedMs = (P.pausedMs || 0) + Date.now() - P.pauseT; P.pauseT = 0; } else { P.paused = true; P.pauseT = Date.now(); }
@@ -1200,9 +1210,13 @@ function closeSwap(now) {
   ov.classList.remove('on'); setTimeout(() => ov.remove(), 220);
 }
 // ⏭ Skip = move on WITHOUT logging (a skipped work set is not auto-recorded). Done ✓ = finished the set early -> log it now.
-function skip(d = 1) { speechStop(); const s = P.steps[P.i]; P.skipped = d > 0 && s && s.type === 'work' ? P.i : null; P.done = null; P.i = Math.max(0, P.i + d); enterStep(); }
+function skip(d = 1) { if (window.FormCam && FormCam.isOpen()) FormCam.close(); speechStop(); const s = P.steps[P.i]; P.skipped = d > 0 && s && s.type === 'work' ? P.i : null; P.done = null; P.i = Math.max(0, P.i + d); enterStep(); }
 function doneEarly() {
   const s = P.steps[P.i]; if (!s || s.type !== 'work') return;
+  if (window.FormCam && FormCam.isOpen()) {
+    const n = FormCam.currentCount(); if (n) P.camReps[setKey(s)] = n;
+    FormCam.close();
+  }
   unlockAudio(); P.done = { i: P.i, left: Math.round(P.left) }; P.skipped = null; P.paused = false; P.logHold = false; P.i++; enterStep();
 }
 // Sets he actually confirmed (the +/- log). Auto-filled rest defaults are kept only when nothing was confirmed.
@@ -1296,8 +1310,30 @@ function discardSession() {
   toast('Discarded. This day is still up next.');
 }
 function stopPlayer() {
+  if (window.FormCam && FormCam.isOpen()) FormCam.close();
   clearInterval(P.timer); $('#player').classList.add('hidden');
   releaseWake(); speechStop(); stopKeepAlive();
+}
+function cameraBarHTML(s) {
+  if (!s || s.type !== 'work' || !window.FormCam) return '';
+  if (s.kind === 'warmup' || s.kind === 'cooldown') return '';
+  const info = FormCam.classify(s.ex);
+  if (info.ok) return `<button type="button" class="cambtn" id="bCam">📷 Camera form · ${info.view} view</button>${P.camReps[setKey(s)] ? `<div class="camnote">Camera counted ${P.camReps[setKey(s)]}${info.hold ? ' s hold' : ' reps'} · rest log will offer this</div>` : ''}`;
+  if (info.unreliable) return `<div class="camnote">${esc(info.reason)}</div>`;
+  return '';
+}
+function wireCamera(s) {
+  const b = $('#bCam'); if (!b || !s || s.type !== 'work') return;
+  b.onclick = () => {
+    unlockAudio();
+    FormCam.open(s.ex, {
+      say, speechBusy: () => typeof speechPending === 'function' && speechPending(),
+      paused: () => P.paused,
+      onCount: (n, hold) => { if (!hold && n) P.camReps[setKey(s)] = n; },
+      onUse: (n, hold) => { if (!hold && n) { P.camReps[setKey(s)] = n; toast('Camera reps ready: ' + n); } else if (hold) toast('Hold tracked: ' + n + ' s'); render(); },
+      onClose: n => { if (n && FormCam.classify(s.ex).ok && !FormCam.classify(s.ex).hold) P.camReps[setKey(s)] = n; if (playerOpen() && P.steps[P.i] && P.steps[P.i].type === 'work') render(); }
+    });
+  };
 }
 const fmt = s => { s = Math.ceil(s); return s >= 60 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : String(s); };
 const repsLabel = e => !e || !e.targetReps ? '' : (perSide(e) ? e.targetReps + ' / side' : e.targetReps + ' reps');
@@ -1329,6 +1365,7 @@ function render() {
     ${s.type === 'work' && (nowW.length || (sg && sgText(s.ex, sg))) ? `<div class="lastline">${nowW.length ? `<span>Today: ${nowW.join(', ')}</span>` : ''}${sg && sgText(s.ex, sg) ? `<span>Try ${sgText(s.ex, sg)}</span>` : ''}</div>` : ''}
     ${s.type === 'work' && s.ex.targetReps ? `<div class="target" id="target">${repsLabel(s.ex)}</div>` : ''}
     ${s.type === 'work' ? `<button type="button" class="donebtn" id="bDone">Done ✓<small>${P.steps[P.i + 1] && logStepFor(P.i + 1) ? 'finished early · log this set now' : 'finished early · move on'}</small></button>` : ''}
+    ${cameraBarHTML(s)}
     ${(() => { if (s.setup) return ''; const ie = s.type === 'work' ? s.ex : (s.ex || (s.next && s.next.ex)); return ie ? `<div class="pimg${s.type === 'work' ? '' : ' dim'}${pw ? ' small' : ''}">${artHTML(ie)}${(() => { const sl = findSlot(ie); return sl ? `<div class="swapbar"><button class="swap" id="bSwap" title="Tap: next backup · Hold: avoid permanently">⇄ Swap</button>${ie.origId && ie.origId !== ie.id ? `<button class="avoid" id="bAvoid" title="Never program ${esc(byId(ie.origId).name)} again">🚫 Avoid ${esc(byId(ie.origId).name)}</button>` : ''}</div>` : ''; })()}${ie.demoUrl ? `<a class="demo" id="bDemo" href="${ie.demoUrl}" target="_blank" rel="noopener" title="${esc(ie.demoTitle || '')}">▶ Watch demo</a>` : ''}</div>` : ''; })()}
     ${(() => { if (s.setup) return ''; const cs = s.type === 'work' ? cuesFor(s.ex, s.round) : (s.next && !pw ? cuesFor(s.next.ex, s.next.round).slice(0, 1) : []); return cs.length ? `<div class="cues${s.type === 'work' ? '' : ' dim'}">${s.type === 'work' ? '' : '<b>Next focus:</b> '}${cs.map(c => `<div>• ${c}</div>`).join('')}</div>` : ''; })()}
     <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" stroke="#d9e7f2" stroke-width="7" fill="none"/>
@@ -1343,7 +1380,7 @@ function render() {
   if (P.logPrev && prev) wireSetLog(prev, { id: 'setlogPrev', head: 'Log previous', save: '✓ Save previous', prev: true });
   const be = $('#bEditSet'); if (be) be.onclick = () => { P.logClosed = null; render(); };
   if (pw && s.setup) { const lb = el.querySelector('.setlog, #setLog, form'); if (lb && lb.scrollIntoView && P.logShownI !== P.i) { P.logShownI = P.i; lb.scrollIntoView({ block: 'nearest' }); } }
-  const bd = $('#bDemo'); if (bd) bd.onclick = ev => { ev.preventDefault(); openDemo(bd.href); }; $('#bSkip').onclick = () => skip(1); const bdn = $('#bDone'); if (bdn) bdn.onclick = doneEarly;
+  const bd = $('#bDemo'); if (bd) bd.onclick = ev => { ev.preventDefault(); openDemo(bd.href); }; $('#bSkip').onclick = () => skip(1); const bdn = $('#bDone'); if (bdn) bdn.onclick = doneEarly; wireCamera(s);
   el.querySelectorAll('.bpx').forEach(c => { const o = () => { if (+c.dataset.bi >= 0) openPreview(+c.dataset.bi, +c.dataset.ii); }; c.onclick = ev => { if (ev.target.closest('.bpswap')) return; o(); }; c.onkeydown = ev => { if (ev.target.closest('.bpswap')) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); o(); } }; });
   el.querySelectorAll('.bpswap').forEach(b => longPress(b, () => { const ni = avoidAndSwap(+b.dataset.bi, +b.dataset.ii); if (ni) { closeSwap(true); render(); } }, () => openSwap(+b.dataset.bi, +b.dataset.ii)));
   const bs = $('#bSwap'); if (bs) longPress(bs, () => playerSwap(true), () => playerSwap(false));
@@ -1409,19 +1446,28 @@ function finish() {
    <div class="card"><h2 style="margin-top:0">Log your weights</h2><div class="mut">Used for next time's suggestions.</div>
    ${lifts.map(e => { const sg = suggest(e.id), ss = Object.values(P.sets).filter(x => x.id === e.id).sort((a, b) => a.t - b.t), ls = ss[ss.length - 1]; return `<div class="logrow" data-id="${e.id}"><div>${e.name}${e.reps ? `<br><small class="mut">${e.reps[0]}–${e.reps[1]} reps</small>` : ''}${ss.length ? `<br><small class="mut">Sets: ${ss.map(x => setText(e, x)).join(', ')}</small>` : ''}</div>
      <input type="number" class="w" inputmode="decimal" placeholder="${e.kb && e.kb.mode === 'double' ? 'lb/bell' : isBW(e) ? 'BW' : 'lb'}" value="${ls ? (ls.w || '') : sg && sg.weight ? sg.weight : ''}">${e.reps ? `<input type="number" class="r" inputmode="numeric" placeholder="reps" value="${(ls && ls.r) || e.targetReps || (sg && sg.reps) || ''}">` : ''}<select><option value="good">OK</option><option value="easy">Easy</option><option value="hard">Hard</option></select></div>`; }).join('')}
-   <button class="pri" id="bSave" style="margin-top:12px">Save session</button></div>`;
+   ${window.Coach ? `<h2>Session notes for your coach</h2>${Coach.notesHTML({}, 'fn')}` : ''}
+   <button class="pri" id="bSave" style="margin-top:12px">Save session</button>
+   ${window.Coach ? '<button id="bShareAfter" style="width:100%;margin-top:8px">Share with Coach</button>' : ''}</div>`;
   $('#bSave').onclick = () => {
     const log = [...document.querySelectorAll('.logrow')].map(r => ({ id: r.dataset.id, weight: r.querySelector('input.w').value, reps: (r.querySelector('input.r') || {}).value || '', feel: r.querySelector('select').value }));
-    saveSession(mins, log); show('history');
+    saveSession(mins, log, window.Coach ? Coach.readNotes('fn') : undefined); show('history');
+  };
+  const sh = $('#bShareAfter'); if (sh) sh.onclick = async () => {
+    const log = [...document.querySelectorAll('.logrow')].map(r => ({ id: r.dataset.id, weight: r.querySelector('input.w').value, reps: (r.querySelector('input.r') || {}).value || '', feel: r.querySelector('select').value }));
+    saveSession(mins, log, window.Coach ? Coach.readNotes('fn') : undefined);
+    const r = await Coach.shareText(Coach.summaryText(), 'GymCoach summary');
+    toast(r === 'copied' ? 'Summary copied' : r === 'shared' ? 'Share sheet opened' : 'Share cancelled');
   };
 }
-function saveSession(mins, log) {
+function saveSession(mins, log, notes) {
   const sets = Object.values(P.sets || {}).sort((a, b) => a.t - b.t).map(x => ({ id: x.id, block: x.block, round: x.round, weight: x.w, reps: x.r }));
   const timing = P.timingRec ? { plannedSec: P.timingRec.plannedSec, actualSec: P.timingRec.actualSec, sets: P.timingRec.sets, estSec: P.timingRec.estSec } : undefined;
   const ex = history.find(h => h.s === P.started && !h.skipped);
-  if (ex) { ex.minutes = mins; ex.log = log; ex.sets = sets; if (timing) ex.timing = timing; }
-  else { const snap = P.doneSnap || { day: today.day, dayIndex: today.dayIndex, exerciseIds: today.blocks.flatMap(b => b.items.map(e => e.id)), swaps: netSwaps(), swapTaps: (today.swaps || []).length }; history.push({ date: new Date().toISOString(), day: snap.day, dayIndex: snap.dayIndex, split: settings.daysPerWeek, minutes: mins, s: P.started, finished: true, timing, exerciseIds: snap.exerciseIds, swaps: snap.swaps, swapTaps: snap.swapTaps, log, sets }); }
+  if (ex) { ex.minutes = mins; ex.log = log; ex.sets = sets; if (timing) ex.timing = timing; if (notes) ex.notes = notes; }
+  else { const snap = P.doneSnap || { day: today.day, dayIndex: today.dayIndex, exerciseIds: today.blocks.flatMap(b => b.items.map(e => e.id)), swaps: netSwaps(), swapTaps: (today.swaps || []).length }; history.push({ date: new Date().toISOString(), day: snap.day, dayIndex: snap.dayIndex, split: settings.daysPerWeek, minutes: mins, s: P.started, finished: true, timing, exerciseIds: snap.exerciseIds, swaps: snap.swaps, swapTaps: snap.swapTaps, log, sets, notes }); }
   LS.set('gc_history', history); LS.remove('gc_swaps'); LS.remove('gc_daypick'); dayPick = null; shuffleN = 0; today = generate();
+  if (window.Coach) Coach.maybeWebhook();
 }
 
 /* ---------- exercise preview (pre-workout overview): big start/end images + details, never starts the workout ---------- */
@@ -1511,11 +1557,14 @@ function renderHistory() {
   const real = history.filter(h => !h.skipped);
   const wk = real.filter(h => Date.now() - new Date(h.date) < 7 * 864e5).length;
   $('#sub').textContent = `${real.length} workouts · ${wk} this week · ${real.reduce((a, h) => a + h.minutes, 0)} min total`;
-  $('#tab-history').innerHTML = real.length ? real.slice().reverse().map(h => `<div class="card"><div style="font-weight:600">${h.day}${h.partial ? ' · partial' : ''}</div>
+  const share = window.Coach ? Coach.historyShareBar() : '';
+  $('#tab-history').innerHTML = share + (real.length ? real.slice().reverse().map(h => `<div class="card"><div style="font-weight:600">${h.day}${h.partial ? ' · partial' : ''}</div>
     <div class="mut">${new Date(h.date).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${h.minutes} min</div>
+    ${h.notes ? `<div class="mut">Pain ${h.notes.pain != null ? h.notes.pain + '/10' : '—'}${h.notes.painWhere ? ' · ' + esc(h.notes.painWhere) : ''}${h.notes.energy ? ' · energy ' + esc(h.notes.energy) : ''}</div>` : ''}
     ${(h.swaps || []).length ? `<div class="mut" style="font-size:13px;margin:4px 0">${h.swaps.map(x => `${x.reason === 'avoid' ? '🚫' : '⇄'} ${(byId(x.from) || {}).name || x.from} → ${(byId(x.to) || {}).name || x.to}`).join('<br>')}</div>` : ''}
     ${(h.log || []).filter(l => l.weight || l.reps).map(l => { const e = byId(l.id) || { id: l.id, equipment: [] }; const ss = (h.sets || []).filter(x => x.id === l.id); return `<div class="ex"><div>${e.name || l.id}${ss.length ? `<br><small class="mut">${ss.map(x => setText(e, { w: x.weight, r: x.reps })).join(' · ')}</small>` : ''}</div><div class="mut">${lastText(e, l)} · ${l.feel}</div></div>`; }).join('')}</div>`).join('')
-    : '<div class="card mut">No workouts yet. Finish one and it shows up here.</div>';
+    : '<div class="card mut">No workouts yet. Finish one and it shows up here.</div>');
+  if (window.Coach) Coach.wireHistoryShare();
 }
 function renderLibrary() {
   $('#title').textContent = 'Exercise Library'; $('#sub').textContent = `${available().length} of ${LIB.length} available with your equipment`;
@@ -1557,6 +1606,10 @@ function renderSettings() {
     <label>Kettlebells (lb, one number per bell)</label><input id="sKb" value="${settings.kettlebells.join(', ')}"><div class="mut" style="font-size:13px" id="kbTxt">You have ${kbTxt}. Suggestions start from these. The set log still goes up past them (a 50 lb bell, and heavier).</div></div>
     <h2>Equipment available</h2><div class="card">${eq.map(x => `<div class="chk"><input type="checkbox" class="eq" value="${x}" ${settings.excluded.includes(x) ? '' : 'checked'}><span>${x}</span></div>`).join('')}</div>
     <h2>Avoided exercises</h2><div class="card" id="avoidList">${settings.avoided.length ? settings.avoided.map(id => `<div class="ex"><div style="flex:1">${(byId(id) || {}).name || id}<br><small>auto-replaced by ${((byId(id) || {}).alternates || []).filter(a => !settings.avoided.includes(a)).map(a => (byId(a) || {}).name).filter(Boolean).slice(0, 1).join('') || 'its backups'}</small></div><button class="unavoid" data-id="${id}">Un-avoid</button></div>`).join('') : '<div class="mut">None. Hold ⇄ Swap on an exercise to avoid it permanently.</div>'}</div>
+    <h2>Coach sharing</h2><div class="card">
+    <div class="mut">Default is Share with Coach on Progress or History. Optional webhook stays on this phone only and is never stored in the app files.</div>
+    <label>Optional coach webhook URL</label><input id="sHook" value="${esc(settings.coachWebhook || '')}" placeholder="https://… leave blank to share by hand" inputmode="url">
+    </div>
     <button id="bReset" style="width:100%;margin:10px 0 20px">Clear history</button>`;
   const save = () => {
     if ($('#sDays')) settings.daysPerWeek = +$('#sDays').value; settings.minutes = +$('#sMin').value; settings.level = $('#sLvl').value; settings.restSec = +$('#sRest').value; settings.switchSec = +$('#sSwitch').value; settings.setupSec = +$('#sSetup').value;
@@ -1565,6 +1618,7 @@ function renderSettings() {
     settings.trx = $('#sTrx').checked; settings.rower = $('#sRower').checked;
     const kb = $('#sKb').value.split(/[^0-9.]+/).map(Number).filter(x => x > 0); if (kb.length) settings.kettlebells = kb;
     settings.excluded = [...document.querySelectorAll('.eq')].filter(c => !c.checked).map(c => c.value);
+    if ($('#sHook')) settings.coachWebhook = $('#sHook').value.trim();
     LS.set('gc_settings', settings); today = generate();
   };
   $('#tab-settings').querySelectorAll('select,input').forEach(i => i.onchange = save);
@@ -1576,7 +1630,7 @@ function renderSettings() {
 function show(tab) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('main section').forEach(s => s.classList.toggle('hidden', s.id !== 'tab-' + tab));
-  ({ today: renderToday, history: renderHistory, library: renderLibrary, settings: renderSettings })[tab]();
+  ({ today: renderToday, progress: () => window.Coach && Coach.renderProgress(), history: renderHistory, library: renderLibrary, settings: renderSettings })[tab]();
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
@@ -1587,6 +1641,6 @@ async function boot() {
   if (ASSET) LIB.forEach(e => { if (e.image) e.image = e.image.map(p => asset(p)); });
   today = generate(); show('today');
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  window.__gc = {doneEarly, WAKE, acquireWake, releaseWake, get wakeVid() { return wakeVid; }, get setLog() { return setLog; }, set setLog(v) { setLog = v; }, lastSet, logStepFor, render, recentHistory, saveAndNext, estSec, ovhPerSet, cycleState, pickDay, renderToday, recordTiming, stampStep, get dayPick() { return dayPick; }, SPQ, say, speechNewStep, speechStop, speechCap, enterStep, tick, quit, savePartial, discardSession, openEndChoice, finish, WARM, SPEECH_LEAD, totalSec, remainSec, isBW, perSide, sideCount, switchesSides, highEnergy, pairConflict, dayIndexFromHistory, recordCompletion, smithConflict, stationConflict, stepWeight, kbOptions, prevWork, openSwap, repsLabel, setupNow, withReps, restFor, get actx() { return actx; }, get lastBeepPath() { return lastBeepPath; }, unlockAudio, beep, openPreview, closePreview, get history() { return history; }, set history(v) { history = v; }, assignCueOffsets, cuesFor, kbOptions, available, generate, buildSteps, get today() { return today; }, set today(v) { today = v; }, P, SPLITS, settings, saveSession, doSwap, avoidAndSwap, slotCandidates, suggest, get LIB() { return LIB; } };
+  window.__gc = {doneEarly, WAKE, acquireWake, releaseWake, get wakeVid() { return wakeVid; }, get setLog() { return setLog; }, set setLog(v) { setLog = v; }, lastSet, logStepFor, render, recentHistory, saveAndNext, estSec, ovhPerSet, cycleState, pickDay, renderToday, recordTiming, stampStep, get dayPick() { return dayPick; }, SPQ, say, speechNewStep, speechStop, speechCap, enterStep, tick, quit, savePartial, discardSession, openEndChoice, finish, WARM, SPEECH_LEAD, totalSec, remainSec, isBW, perSide, sideCount, switchesSides, highEnergy, pairConflict, dayIndexFromHistory, recordCompletion, smithConflict, stationConflict, stepWeight, kbOptions, prevWork, openSwap, repsLabel, setupNow, withReps, restFor, get actx() { return actx; }, get lastBeepPath() { return lastBeepPath; }, unlockAudio, beep, openPreview, closePreview, get history() { return history; }, set history(v) { history = v; }, assignCueOffsets, cuesFor, kbOptions, available, generate, buildSteps, get today() { return today; }, set today(v) { today = v; }, P, SPLITS, settings, saveSession, doSwap, avoidAndSwap, slotCandidates, suggest, get LIB() { return LIB; }, toast, saveHistory: () => LS.set('gc_history', history), show };
 }
 boot().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<pre style="color:#f66">${e}</pre>`); console.error(e); });
