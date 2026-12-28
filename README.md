@@ -38,6 +38,11 @@ Serve the folder with any static server, e.g. `python3 -m http.server`, then ope
 - The workout length shown everywhere is the exact sum of all steps, and generated sessions fit 30/45/60 min within -3/+1 min.
 - Spoken prompts are queued (no more cut-off words on iPhone); beeps wait until speech ends.
 
+## v37
+- Camera form mode on reliable main lifts (squats, lunges, hinges, presses, rows, push-ups, bridges, planks). Pose runs on the phone; video is not uploaded or stored. Cables, Smith and machines are labeled as not reliable. Flip camera, spoken + on-screen cues, auto rep count, and a rest-screen “Use N camera reps” fill. First camera use downloads the pose model, then the service worker keeps it for later.
+- Progress tab: per-exercise history, weight/reps chart, session volume, PRs, and optional pain/energy notes. Share with Coach sends a compact summary; Export full JSON is the backup path. An optional webhook URL can live in Settings on the phone only.
+- SW cache gymcoach-v37. Her cache is gymcoach-her-v10.
+
 ## v30
 - Medicine ball slams are removed from both apps. Nothing named a slam is programmed, offered as a swap, or listed in `exercises-manifest.json`.
 - SW cache gymcoach-v30. Her cache is gymcoach-her-v3.
